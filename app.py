@@ -3,6 +3,7 @@ import sys
 import asyncio
 import json
 import logging
+import time
 import yaml
 from aiohttp import web, ClientSession, ClientTimeout
 
@@ -14,6 +15,9 @@ log = logging.getLogger("llama-slot-proxy")
 
 CONFIG_PATH = os.environ.get("CONFIG_PATH", "/config/config.yaml")
 DEFAULT_UPSTREAM_TIMEOUT = 1800
+DEFAULT_YIELD_LINGER = 20
+DEFAULT_YIELD_MAX_WAIT = 60
+YIELD_POLL = 0.25
 
 
 def is_valid_timeout(value):
@@ -60,6 +64,19 @@ def load_config(path):
         if "upstream_timeout" in agent_cfg and not is_valid_timeout(agent_cfg["upstream_timeout"]):
             log.error(f"Agent '{name}' upstream_timeout must be a positive number (seconds) if provided")
             sys.exit(1)
+        if "yield_to" in agent_cfg:
+            others = agent_cfg["yield_to"]
+            if (
+                not isinstance(others, list)
+                or not others
+                or any(not isinstance(o, str) or o == name or o not in cfg["agents"] for o in others)
+            ):
+                log.error(f"Agent '{name}' yield_to must be a list of other agents' names")
+                sys.exit(1)
+        for key in ("yield_linger", "yield_max_wait"):
+            if key in agent_cfg and agent_cfg[key] != 0 and not is_valid_timeout(agent_cfg[key]):
+                log.error(f"Agent '{name}' {key} must be a number of seconds, 0 or more")
+                sys.exit(1)
 
     return cfg
 
@@ -80,7 +97,44 @@ for name, agent_cfg in AGENTS.items():
     log.info(
         f"  agent '{name}' -> id_slot {agent_cfg['id_slot']}, upstream {agent_url}, "
         f"timeout {agent_timeout:g}s"
+        + (f", yields to {', '.join(agent_cfg['yield_to'])}" if "yield_to" in agent_cfg else "")
     )
+
+# For yield_to: requests now at llama-server, and when the last one ended, per agent
+RUNNING = {}
+LAST_END = {}
+
+
+def is_active(agent, linger):
+    """True while an agent has a request running, or had one in the last `linger` seconds."""
+    if RUNNING.get(agent):
+        return True
+    return agent in LAST_END and time.monotonic() - LAST_END[agent] < linger
+
+
+async def wait_for_turn(request, agent, agent_cfg):
+    """Hold a request while the agents in its yield_to are active, for yield_max_wait at most.
+
+    Returns False if the caller hung up meanwhile. A request that llama-server is already
+    working on is never interrupted."""
+    others = agent_cfg.get("yield_to", [])
+    linger = agent_cfg.get("yield_linger", DEFAULT_YIELD_LINGER)
+    max_wait = agent_cfg.get("yield_max_wait", DEFAULT_YIELD_MAX_WAIT)
+    start = time.monotonic()
+    held = False
+    while any(is_active(o, linger) for o in others):
+        waited = time.monotonic() - start
+        if waited >= max_wait:
+            log.info(f"'{agent}' goes ahead after the maximum wait of {max_wait:g}s")
+            return True
+        if request.transport is None or request.transport.is_closing():
+            log.info(f"'{agent}' caller hung up after waiting {waited:.1f}s, request dropped")
+            return False
+        held = True
+        await asyncio.sleep(min(YIELD_POLL, max_wait - waited))
+    if held:
+        log.info(f"'{agent}' waited {time.monotonic() - start:.1f}s for its turn")
+    return True
 
 
 async def health(request):
@@ -133,6 +187,10 @@ async def proxy(request):
         if k.lower() not in ("host", "content-length")
     }
 
+    if not await wait_for_turn(request, agent, agent_cfg):
+        return web.json_response({"error": "caller hung up while waiting"}, status=499)
+
+    RUNNING[agent] = RUNNING.get(agent, 0) + 1
     try:
         async with ClientSession(timeout=ClientTimeout(total=timeout, sock_read=timeout)) as session:
             async with session.request(
@@ -154,6 +212,9 @@ async def proxy(request):
             {"error": "upstream request failed", "detail": f"{type(e).__name__}: {e}"},
             status=status,
         )
+    finally:
+        RUNNING[agent] -= 1
+        LAST_END[agent] = time.monotonic()
 
 
 app = web.Application()
