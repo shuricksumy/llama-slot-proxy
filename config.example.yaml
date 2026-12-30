@@ -47,6 +47,14 @@ agents:
     id_slot: 3
     llama_url: "http://192.168.111.111:18080"
 
+  # Optional: a background job that waits while more urgent agents are active.
+  # yield_max_wait plus the job's own duration must stay below its client's timeout.
+  # video:
+  #   id_slot: 4
+  #   yield_to: [router, music]
+  #   yield_linger: 20      # still "active" this long after a request ended (default 20)
+  #   yield_max_wait: 60    # then go ahead anyway (default 60)
+
   # Separate llama-server process (e.g. Qwen3-Embedding-0.6B-GGUF) on its
   # own port. id_slot only needs to be unique within a given llama_url,
   # since each llama-server has its own independent slot pool.

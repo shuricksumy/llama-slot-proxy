@@ -179,6 +179,32 @@ timeout, default 600s). For generations longer than that you must
 raise it on llama-server as well, otherwise llama-server will drop the
 connection before the proxy's timeout is reached.
 
+### Letting urgent agents go first
+
+All agents share one llama-server, so a background job (e.g. describing
+camera images) slows down a voice command that arrives at the same time.
+An agent with `yield_to` waits while the agents listed there are active:
+
+```yaml
+agents:
+  video:
+    id_slot: 4
+    yield_to: [router, music]
+    yield_linger: 20      # seconds, default 20
+    yield_max_wait: 60    # seconds, default 60
+```
+
+- **`yield_linger`** - an agent still counts as active this long after its
+  last request ended. One n8n Agent run makes several requests with gaps
+  in between (tool calls); without this, the job would slip into the gaps.
+- **`yield_max_wait`** - after this long the request goes ahead anyway.
+  Keep this plus the job's usual duration below its client's timeout.
+
+A request that is already running at llama-server is never interrupted. If
+the caller hangs up while waiting, its request is dropped. Agents without
+`yield_to` are forwarded immediately, as before. All three can be changed
+with `/_reload`; requests already waiting keep their old values.
+
 ## 2. Get an image
 
 Pull the pre-built image, published by the `docker-publish` GitHub Action
@@ -302,6 +328,6 @@ was built from for a full worked example.
   work correctly. Fine for typical n8n Agent usage (non-streaming),
   but worth knowing if you ever need token-by-token streaming through
   this proxy - it would need a rewrite to forward chunks live.
-- **No request queuing/rate limiting.** It's a thin passthrough - all
-  concurrency behavior is whatever llama-server itself does with
-  `--parallel`.
+- **No general request queuing/rate limiting.** Apart from `yield_to`,
+  it's a thin passthrough - all concurrency behavior is whatever
+  llama-server itself does with `--parallel`.

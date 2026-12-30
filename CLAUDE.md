@@ -6,7 +6,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 A tiny single-file (`app.py`) reverse proxy in front of a shared `llama-server` (llama.cpp) instance. It pins each named "agent" (caller) to a fixed `id_slot`, so multiple clients sharing one llama-server keep separate warm prompt caches instead of fighting over llama-server's automatic slot routing.
 
-Everything lives in `app.py` (~120 lines, aiohttp-based). There is no test suite, no build step, and no package structure — treat it as a whole when making changes.
+Everything lives in `app.py` (~230 lines, aiohttp-based). There is no test suite, no build step, and no package structure — treat it as a whole when making changes.
 
 ## Commands
 
@@ -45,4 +45,4 @@ Other endpoints:
 
 Env vars: `CONFIG_PATH` (default `/config/config.yaml`), `LOG_LEVEL` (default `INFO`).
 
-There is intentionally no request queuing or rate limiting — concurrency is whatever llama-server does with `--parallel`.
+Agents with `yield_to` are held in `wait_for_turn()` before forwarding while the listed agents are active (`RUNNING`/`LAST_END`, in-memory, per process), up to `yield_max_wait`. Running requests are never interrupted. Apart from that there is intentionally no request queuing or rate limiting — concurrency is whatever llama-server does with `--parallel`.
